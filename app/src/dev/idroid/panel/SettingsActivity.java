@@ -101,19 +101,23 @@ public final class SettingsActivity extends Activity {
 
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(8), dp(12), dp(16), dp(4));
+        bar.setPadding(dp(16), dp(14), dp(16), dp(8));
         back = new TextView(this);
         back.setText("‹");
-        back.setTextSize(34);
-        back.setTextColor(GREEN);
-        back.setPadding(dp(8), 0, dp(12), dp(4));
+        back.setTextSize(26);
+        back.setGravity(Gravity.CENTER);
+        back.setPadding(0, 0, dp(2), dp(3));
+        back.setTextColor(ui.onSecondaryContainer);
+        back.setBackground(ui.tonalCircle(ui.secondaryContainer, ui.accent));
         back.setContentDescription(getString(R.string.back));
         back.setOnClickListener(v -> goBack());
-        bar.addView(back);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        blp.rightMargin = dp(14);
+        bar.addView(back, blp);
         title = new TextView(this);
-        title.setTextSize(28);
+        title.setTextSize(26);
         title.setTextColor(WHITE);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         title.setSingleLine();
         title.setEllipsize(TextUtils.TruncateAt.END);
         bar.addView(title);
@@ -247,13 +251,9 @@ public final class SettingsActivity extends Activity {
         g = group(getString(R.string.panel_brightness));
         android.widget.SeekBar brightness = new android.widget.SeekBar(this);
         android.widget.Switch follow = WindowBrightness.controls(this, null, brightness);
-        follow.setText(null);
-        ui.controlRow(g, getString(R.string.panel_brightness_follow), null, follow, null);
-        LinearLayout.LayoutParams bar = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        bar.leftMargin = bar.rightMargin = dp(16);
-        bar.bottomMargin = dp(12);
-        g.addView(brightness, bar);
+        ui.styleSwitch(follow);
+        ui.controlRow(g, getString(R.string.panel_brightness_follow), null, follow, v -> follow.toggle());
+        ui.sliderRow(g, brightness);
         float allowed = Gpu.allowedRate(this, false);
         if (allowed > Gpu.CAP_HZ + 1) {
             // A screen faster than 60 Hz: iOS draws at its rate unless limited here.
