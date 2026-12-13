@@ -1,0 +1,73 @@
+name: APK (Custom Turnip)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Build APK with Custom Turnip UI
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BT="$SDK/build-tools/$(ls "$SDK/build-tools" | sort -V | tail -1)"
+          JAR="$(ls "$SDK"/platforms/android-*/android.jar | sort -V | tail -1)"
+          echo "Using build-tools: $BT"
+          echo "Using android.jar: $JAR"
+
+          O=build/apk
+          rm -rf "$O" && mkdir -p "$O/classes" "$O/dex" "$O/gen" "$O/upstream"
+
+          # 1. Download official v0.6 APK to reuse prebuilt native libs + Metal bundle
+          curl -fSL -o "$O/upstream.apk" \
+            "https://github.com/tiann/iDroid/releases/download/v0.6/iDroid-v0.6.apk"
+          unzip -q "$O/upstream.apk" "lib/*" "assets/*" -d "$O/upstream"
+
+          # 2. Compile updated resources & Java sources
+          VERSION_NAME="0.6-turnip-$(git rev-parse --short HEAD)"
+          VERSION_CODE="1060"
+          "$BT/aapt2" compile --dir app/res -o "$O/res.zip"
+          "$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" \
+            --manifest app/AndroidManifest.xml --java "$O/gen" \
+            --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$O/res.zip"
+
+          javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/classes" $(find app/src "$O/gen" -name '*.java')
+          "$BT/d8" --lib "$JAR" --min-api 26 --output "$O/dex" $(find "$O/classes" -name '*.class')
+          (cd "$O/dex" && zip -q -j ../base.apk classes.dex)
+
+          # 3. Pack native libs (store uncompressed for clean alignment) and assets
+          (cd "$O/upstream" && zip -q -r -0 ../base.apk lib && zip -q -r ../base.apk assets)
+
+          # 4. Align and sign
+          "$BT/zipalign" -p -f 4 "$O/base.apk" "$O/aligned.apk"
+          keytool -genkeypair -v -keystore "$O/debug.keystore" \
+            -storepass android -alias idroid -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=iDroid Turnip,O=iDroid,C=US"
+          mkdir -p out
+          APK_NAME="iDroid-Turnip-$(git rev-parse --short HEAD).apk"
+          "$BT/apksigner" sign --ks "$O/debug.keystore" --ks-pass pass:android \
+            --key-pass pass:android --out "out/$APK_NAME" "$O/aligned.apk"
+          "$BT/apksigner" verify "out/$APK_NAME"
+          ls -lh "out/$APK_NAME"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iDroid-Turnip-APK
+          path: out/*.apk
+          if-no-files-found: error
