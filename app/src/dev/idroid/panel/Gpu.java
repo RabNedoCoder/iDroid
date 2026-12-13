@@ -7,7 +7,13 @@ import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.provider.Settings;
 import android.util.Log;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.OpenableColumns;
 import android.view.Display;
+
+import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -86,6 +92,200 @@ final class Gpu {
         }
     }
 
+    static final int DRIVER_SYSTEM = 0;
+    static final int DRIVER_BUNDLED_TURNIP = 1;
+    static final int DRIVER_CUSTOM_TURNIP = 2;
+
+    private static final String PREF_CUSTOM_DRIVER_FILE = "custom_driver_file";
+    private static final String PREF_CUSTOM_DRIVER_LABEL = "custom_driver_label";
+    private static final String CUSTOM_DRIVER_DIR = "custom-driver";
+
+    enum DriverChoice {
+        AUTO(R.string.settings_driver_auto),
+        TURNIP(R.string.settings_driver_turnip),
+        CUSTOM(R.string.settings_driver_custom),
+        SYSTEM(R.string.settings_driver_system);
+
+        private static final String PREF = "gpu_driver_choice";
+        final int label;
+
+        DriverChoice(int label) {
+            this.label = label;
+        }
+
+        static DriverChoice current(Context c) {
+            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, AUTO.name());
+            try { return valueOf(saved); }
+            catch (IllegalArgumentException e) { return AUTO; }
+        }
+
+        void save(Context c) {
+            c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putString(PREF, name()).apply();
+        }
+    }
+
+    static boolean hasVulkanShim(Context c) {
+        return new File(c.getApplicationInfo().nativeLibraryDir, SHIM).exists();
+    }
+
+    static File customDriverDir(Context c) {
+        return new File(c.getFilesDir(), CUSTOM_DRIVER_DIR);
+    }
+
+    static String customDriverFileName(Context c) {
+        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF_CUSTOM_DRIVER_FILE, null);
+    }
+
+    static String customDriverLabel(Context c) {
+        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF_CUSTOM_DRIVER_LABEL, null);
+    }
+
+    static boolean hasCustomDriver(Context c) {
+        String name = customDriverFileName(c);
+        return name != null && !name.isEmpty() && new File(customDriverDir(c), name).isFile();
+    }
+
+    static void clearCustomDriver(Context c) {
+        File dir = customDriverDir(c);
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) f.delete();
+        }
+        SharedPreferences prefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        SharedPreferences.Editor ed = prefs.edit()
+                .remove(PREF_CUSTOM_DRIVER_FILE)
+                .remove(PREF_CUSTOM_DRIVER_LABEL);
+        if (DriverChoice.current(c) == DriverChoice.CUSTOM) {
+            ed.putString("gpu_driver_choice", DriverChoice.AUTO.name());
+        }
+        ed.apply();
+    }
+
+    private static String queryDisplayName(Context c, Uri uri) {
+        try (Cursor cursor = c.getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String n = cursor.getString(0);
+                if (n != null && !n.trim().isEmpty()) return n.trim();
+            }
+        } catch (Exception ignored) { }
+        String seg = uri.getLastPathSegment();
+        if (seg != null) {
+            int slash = seg.lastIndexOf('/');
+            if (slash >= 0) seg = seg.substring(slash + 1);
+            if (!seg.trim().isEmpty()) return seg.trim();
+        }
+        return "libvulkan_custom.so";
+    }
+
+    static String importCustomDriver(Context c, Uri uri) throws IOException {
+        File tmp = new File(c.getCacheDir(), "custom-driver-import.tmp");
+        try (InputStream in = c.getContentResolver().openInputStream(uri);
+             OutputStream out = new FileOutputStream(tmp)) {
+            if (in == null) throw new IOException("Cannot open selected file");
+            byte[] buf = new byte[65536];
+            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+        }
+        byte[] magic = new byte[4];
+        try (InputStream in = new java.io.FileInputStream(tmp)) {
+            if (in.read(magic) < 4) {
+                tmp.delete();
+                throw new IOException("File is too small");
+            }
+        }
+
+        boolean isZip = magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4;
+        boolean isElf = magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F';
+        if (!isZip && !isElf) {
+            tmp.delete();
+            throw new IOException("Select an AdrenoTools .zip package or a Vulkan .so library");
+        }
+
+        File dir = customDriverDir(c);
+        dir.mkdirs();
+        dir.setReadable(true, false);
+        dir.setExecutable(true, false);
+        File[] oldFiles = dir.listFiles();
+        if (oldFiles != null) {
+            for (File f : oldFiles) f.delete();
+        }
+
+        String displayName = queryDisplayName(c, uri);
+        String libraryName = null;
+        String label = displayName;
+
+        if (isZip) {
+            try (ZipFile zf = new ZipFile(tmp)) {
+                ZipEntry metaEntry = zf.getEntry("meta.json");
+                if (metaEntry != null) {
+                    try (InputStream min = zf.getInputStream(metaEntry)) {
+                        String jsonText = new String(readAll(min), java.nio.charset.StandardCharsets.UTF_8);
+                        JSONObject obj = new JSONObject(jsonText);
+                        String lib = obj.optString("libraryName", "").trim();
+                        if (!lib.isEmpty()) libraryName = new File(lib).getName();
+                        String metaName = obj.optString("name", "").trim();
+                        String metaVer = obj.optString("driverVersion", "").trim();
+                        if (!metaName.isEmpty()) {
+                            label = (!metaVer.isEmpty() && !metaName.contains(metaVer))
+                                    ? metaName + " (" + metaVer + ")"
+                                    : metaName;
+                        }
+                    } catch (Exception ignored) { }
+                }
+                String firstSo = null;
+                for (Enumeration<? extends ZipEntry> en = zf.entries(); en.hasMoreElements(); ) {
+                    ZipEntry e = en.nextElement();
+                    if (e.isDirectory()) continue;
+                    String base = new File(e.getName()).getName();
+                    if (!base.endsWith(".so")) continue;
+                    if (firstSo == null) firstSo = base;
+                    File dst = new File(dir, base);
+                    try (InputStream ein = zf.getInputStream(e);
+                         OutputStream eout = new FileOutputStream(dst)) {
+                        byte[] buf = new byte[65536];
+                        for (int n; (n = ein.read(buf)) > 0; ) eout.write(buf, 0, n);
+                    }
+                    dst.setReadable(true, false);
+                    dst.setExecutable(true, false);
+                }
+                if (libraryName == null || !new File(dir, libraryName).isFile()) {
+                    libraryName = firstSo;
+                }
+            } finally {
+                tmp.delete();
+            }
+            if (libraryName == null) {
+                throw new IOException("No .so Vulkan driver found inside .zip");
+            }
+        } else {
+            String base = new File(displayName).getName();
+            if (!base.endsWith(".so")) base = "libvulkan_custom.so";
+            libraryName = base;
+            File dst = new File(dir, libraryName);
+            try (InputStream in = new java.io.FileInputStream(tmp);
+                 OutputStream out = new FileOutputStream(dst)) {
+                byte[] buf = new byte[65536];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            } finally {
+                tmp.delete();
+            }
+            dst.setReadable(true, false);
+            dst.setExecutable(true, false);
+        }
+
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+                .putString(PREF_CUSTOM_DRIVER_FILE, libraryName)
+                .putString(PREF_CUSTOM_DRIVER_LABEL, label)
+                .putString("gpu_driver_choice", DriverChoice.CUSTOM.name())
+                .apply();
+        return label;
+    }
+
+    private static String driverSpecName(int spec) {
+        if (spec == DRIVER_CUSTOM_TURNIP) return "Custom Turnip";
+        if (spec == DRIVER_BUNDLED_TURNIP) return "Turnip";
+        return "the device's driver";
+    }
+
     /**
      * Starts the host and returns ikernel's options for a boot that draws with it; none
      * where there is no host to start (a package built without it, a file `no-gpu` beside
@@ -113,12 +313,12 @@ final class Gpu {
                         && new File(bundleDst, "Contents/MacOS/reims-graphics").exists();
                 if (!hasMacBundle) return Collections.emptyList();
             }
-            List<Boolean> order = drivers(c, home);
+            List<Integer> order = drivers(c, home);
             log.delete();
             boolean watch = device == Device.WATCH;
             boolean stuck = false;
             for (int pass = 0; pass < (watch ? 2 : 1) && !stuck; pass++)
-            for (boolean turnip : order) {
+            for (int spec : order) {
                 boolean small = pass == 1;
                 // The frames go to this app's window through the relay the package carries for a
                 // host of another user (the development boot's): for this one it only connects.
@@ -127,7 +327,7 @@ final class Gpu {
                 // the driver's, so that they can change them.
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
-                cmd.addAll(driver(c, turnip));
+                cmd.addAll(driver(c, spec));
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
                 if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
                 // The pictures are the guest's panel (--mode): the app lays the panel out by
@@ -148,15 +348,15 @@ final class Gpu {
                 Process p = launch(cmd, dir, log, small);
                 // It listens once it has its device: a moment where there is one.
                 if (listens(p, log, from, SOCKET)) {
-                    Log.i(TAG, "the GPU's host is up (" + (turnip ? "Turnip" : "the device's driver")
+                    Log.i(TAG, "the GPU's host is up (" + driverSpecName(spec)
                             + (small ? ", for the apps alone" : "") + ")");
-                    remember(c, home, turnip);
+                    remember(c, home, spec != DRIVER_SYSTEM);
                     List<String> o = options(c, home);
                     if (small) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
                 }
                 boolean ended = end(p);
-                Log.w(TAG, "the GPU's host did not start with " + (turnip ? "Turnip" : "the device's driver"));
+                Log.w(TAG, "the GPU's host did not start with " + driverSpecName(spec));
                 // One that has not ended may still hold the socket: no other is tried.
                 if (!ended) { stuck = true; break; }
             }
@@ -188,17 +388,17 @@ final class Gpu {
             boolean watch = Device.current(c) == Device.WATCH;
             boolean stuck = false;
             for (int pass = 0; pass < (watch ? 2 : 1) && !stuck; pass++)
-            for (boolean turnip : drivers(c, null)) {
+            for (int spec : drivers(c, null)) {
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
-                cmd.addAll(driver(c, turnip));
+                cmd.addAll(driver(c, spec));
                 Collections.addAll(cmd, "-v", SOCKET + "-probe");
                 long from = log.length();
                 Process p = launch(cmd, dir, log, pass == 1);
                 boolean up = listens(p, log, from, SOCKET + "-probe");
                 boolean ended = end(p);
                 if (up) {
-                    remember(c, home, turnip);
+                    remember(c, home, spec != DRIVER_SYSTEM);
                     return pass == 1 ? Probe.APPS : Probe.YES;
                 }
                 if (!ended) { stuck = true; break; }
@@ -217,12 +417,29 @@ final class Gpu {
      * which driver takes the device, the device's own first again then; none given: the device's
      * own first).
      */
-    private static List<Boolean> drivers(Context c, File home) {
+    private static List<Integer> drivers(Context c, File home) {
         boolean carried = carriesTurnip(c);
+        boolean hasCustom = hasVulkanShim(c) && hasCustomDriver(c);
+        DriverChoice choice = DriverChoice.current(c);
+        List<Integer> order = new ArrayList<>();
+        if (choice == DriverChoice.CUSTOM && hasCustom) {
+            order.add(DRIVER_CUSTOM_TURNIP);
+            if (carried) order.add(DRIVER_BUNDLED_TURNIP);
+            order.add(DRIVER_SYSTEM);
+            return order;
+        }
+        if (choice == DriverChoice.TURNIP && carried) {
+            order.add(DRIVER_BUNDLED_TURNIP);
+            order.add(DRIVER_SYSTEM);
+            return order;
+        }
+        if (choice == DriverChoice.SYSTEM) {
+            order.add(DRIVER_SYSTEM);
+            return order;
+        }
         boolean preferTurnip = carried && home != null && preferTurnip(home, stamp(c), Device.current(c));
-        List<Boolean> order = new ArrayList<>();
-        order.add(preferTurnip);
-        if (carried) order.add(!preferTurnip);
+        order.add(preferTurnip ? DRIVER_BUNDLED_TURNIP : DRIVER_SYSTEM);
+        if (carried) order.add(preferTurnip ? DRIVER_SYSTEM : DRIVER_BUNDLED_TURNIP);
         return order;
     }
 
@@ -247,10 +464,15 @@ final class Gpu {
      * diamond-shaped black dots (docs/gpu/adreno-740-turnip.md). gpu-host.args comes after these
      * options and can override them for debugging.
      */
-    private static List<String> driver(Context c, boolean turnip) {
+    private static List<String> driver(Context c, int spec) {
         List<String> o = new ArrayList<>();
-        if (!turnip) return o;
+        if (spec == DRIVER_SYSTEM) return o;
         for (String env : TurnipMode.current(c).env) Collections.addAll(o, "--env", env);
+        if (spec == DRIVER_CUSTOM_TURNIP && hasCustomDriver(c)) {
+            Collections.addAll(o, "--env", "IDROID_VULKAN_DRIVER_NAME=" + customDriverFileName(c));
+            Collections.addAll(o, "--driver", customDriverDir(c).getPath());
+            return o;
+        }
         Collections.addAll(o, "--driver", c.getApplicationInfo().nativeLibraryDir);
         return o;
     }

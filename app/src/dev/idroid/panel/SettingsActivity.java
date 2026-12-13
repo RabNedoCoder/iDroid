@@ -43,6 +43,7 @@ public final class SettingsActivity extends Activity {
     private TextView updateDetail, logsDetail;
     private final BootDiagnostics diagnostics = new BootDiagnostics();
     private AlertDialog crashes;
+    private static final int PICK_DRIVER = 43;
 
     @Override protected void onStart() {
         super.onStart();
@@ -59,6 +60,28 @@ public final class SettingsActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, android.content.Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_DRIVER) {
+            if (result == RESULT_OK && data != null && data.getData() != null) {
+                android.net.Uri uri = data.getData();
+                new Thread(() -> {
+                    try {
+                        String label = Gpu.importCustomDriver(this, uri);
+                        runOnUiThread(() -> {
+                            hint = label;
+                            render();
+                        });
+                    } catch (Exception e) {
+                        String msg = e.getMessage() != null ? e.getMessage() : e.toString();
+                        runOnUiThread(() -> new AlertDialog.Builder(this)
+                                .setTitle(R.string.settings_custom_driver_title)
+                                .setMessage(getString(R.string.settings_custom_driver_failed, msg))
+                                .setPositiveButton(android.R.string.ok, null)
+                                .show());
+                    }
+                }).start();
+            }
+            return;
+        }
         InstallActivity.picked(this, request, result, data);
     }
 
@@ -246,9 +269,17 @@ public final class SettingsActivity extends Activity {
                     });
             ui.footer(rate, Device.current(this).words(getString(R.string.display_next_boot)));
         }
-        if (Gpu.carriesTurnip(this)) {
+        if (Gpu.carriesTurnip(this) || Gpu.hasVulkanShim(this)) {
+            Gpu.DriverChoice choice = Gpu.DriverChoice.current(this);
             Gpu.TurnipMode mode = Gpu.TurnipMode.current(this);
             LinearLayout gpu = group(null);
+            row(gpu, getString(R.string.settings_driver_title),
+                    getString(choice.label), v -> chooseDriverChoice(choice));
+            String customLabel = Gpu.hasCustomDriver(this)
+                    ? Gpu.customDriverLabel(this)
+                    : getString(R.string.settings_custom_driver_empty);
+            row(gpu, getString(R.string.settings_custom_driver_title),
+                    customLabel, v -> manageCustomDriver());
             row(gpu, getString(R.string.settings_turnip_mode),
                     getString(R.string.settings_turnip_detail, getString(mode.label)), v -> chooseTurnipMode(mode));
             ui.footer(gpu, Device.current(this).words(getString(R.string.display_next_boot)));
@@ -276,6 +307,50 @@ public final class SettingsActivity extends Activity {
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
+    }
+
+    private void chooseDriverChoice(Gpu.DriverChoice current) {
+        Gpu.DriverChoice[] choices = Gpu.DriverChoice.values();
+        String[] labels = new String[choices.length];
+        for (int i = 0; i < choices.length; i++) labels[i] = getString(choices[i].label);
+        ui.choose(getString(R.string.settings_driver_title), labels, current.ordinal(), which -> {
+            Gpu.DriverChoice picked = choices[which];
+            if (picked == Gpu.DriverChoice.CUSTOM && !Gpu.hasCustomDriver(this)) {
+                pickCustomDriver();
+                return;
+            }
+            picked.save(this);
+            render();
+        });
+    }
+
+    private void manageCustomDriver() {
+        if (!Gpu.hasCustomDriver(this)) {
+            pickCustomDriver();
+            return;
+        }
+        String[] actions = {
+                getString(R.string.settings_custom_driver_replace),
+                getString(R.string.settings_custom_driver_remove)
+        };
+        new AlertDialog.Builder(this)
+                .setTitle(Gpu.customDriverLabel(this))
+                .setItems(actions, (d, which) -> {
+                    if (which == 0) {
+                        pickCustomDriver();
+                    } else {
+                        Gpu.clearCustomDriver(this);
+                        render();
+                    }
+                })
+                .show();
+    }
+
+    private void pickCustomDriver() {
+        android.content.Intent pick = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+                .setType("*/*")
+                .addCategory(android.content.Intent.CATEGORY_OPENABLE);
+        startActivityForResult(pick, PICK_DRIVER);
     }
 
     private void chooseTurnipMode(Gpu.TurnipMode current) {

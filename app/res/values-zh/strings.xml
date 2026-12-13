@@ -167,6 +167,16 @@
     <string name="settings_cap60">限制为 60 Hz</string>
     <string name="settings_cap60_on">每秒最多绘制 60 帧：画面更平稳，也更省电</string>
     <string name="settings_cap60_off">按此屏幕的刷新率绘制，最高 %1$d Hz</string>
+    <string name="settings_driver_title">Vulkan 驱动</string>
+    <string name="settings_driver_auto">自动（优先系统，失败回退 Turnip）</string>
+    <string name="settings_driver_turnip">强制使用内置 Turnip</string>
+    <string name="settings_driver_custom">自定义 Turnip 驱动</string>
+    <string name="settings_driver_system">强制使用系统驱动</string>
+    <string name="settings_custom_driver_title">自定义 Turnip 驱动</string>
+    <string name="settings_custom_driver_empty">导入 AdrenoTools .zip 或 .so 文件</string>
+    <string name="settings_custom_driver_replace">导入新的 .zip 或 .so</string>
+    <string name="settings_custom_driver_remove">移除自定义驱动</string>
+    <string name="settings_custom_driver_failed">导入驱动失败：%1$s</string>
     <string name="settings_turnip_mode">Turnip GPU 模式</string>
     <string name="settings_turnip_detail">%1$s · 下次启动时生效</string>
     <string name="settings_turnip_safe">安全模式（禁用 UBWC）</string>

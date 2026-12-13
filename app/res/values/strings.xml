@@ -177,6 +177,16 @@
     <string name="settings_cap60">Limit to 60 Hz</string>
     <string name="settings_cap60_on">Draws up to 60 frames a second: steadier motion and less battery use</string>
     <string name="settings_cap60_off">Draws as fast as this screen refreshes, up to %1$d Hz</string>
+    <string name="settings_driver_title">Vulkan Driver</string>
+    <string name="settings_driver_auto">Auto (System, Turnip fallback)</string>
+    <string name="settings_driver_turnip">Force Bundled Turnip</string>
+    <string name="settings_driver_custom">Custom Turnip Driver</string>
+    <string name="settings_driver_system">Force System Driver</string>
+    <string name="settings_custom_driver_title">Custom Turnip Driver</string>
+    <string name="settings_custom_driver_empty">Import AdrenoTools .zip or .so</string>
+    <string name="settings_custom_driver_replace">Import another .zip or .so</string>
+    <string name="settings_custom_driver_remove">Remove custom driver</string>
+    <string name="settings_custom_driver_failed">Could not import driver: %1$s</string>
     <string name="settings_turnip_mode">Turnip GPU Mode</string>
     <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">Safe (No UBWC)</string>
